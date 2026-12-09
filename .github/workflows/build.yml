@@ -23,7 +23,7 @@ jobs:
       - name: Download verified Arch Linux ARM
         run: |
           set -euxo pipefail
-          URL=https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+          URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
 
           curl -fL --retry 5 "$URL" -o arch.tar.gz
           curl -fL --retry 5 "$URL.sig" -o arch.tar.gz.sig

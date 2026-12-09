@@ -38,9 +38,15 @@ jobs:
           sudo tar -xpf arch.tar.gz -C /mnt/arch
           rm arch.tar.gz arch.tar.gz.sig
 
+          sudo mount --bind /mnt/arch /mnt/arch
           sudo mount --rbind /dev /mnt/arch/dev
           sudo mount -t proc proc /mnt/arch/proc
           sudo mount --rbind /sys /mnt/arch/sys
+
+          sudo mkdir -p /mnt/arch/run
+          sudo mount -t tmpfs tmpfs /mnt/arch/run
+
+          df -h /mnt/arch
 
           sudo rm -f /mnt/arch/etc/resolv.conf
           sudo cp -L /etc/resolv.conf /mnt/arch/etc/resolv.conf

@@ -1,0 +1,137 @@
+name: Build Burnet Kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo apt-get clean
+          df -h
+
+      - name: Download verified Arch Linux ARM
+        run: |
+          set -euxo pipefail
+          URL=https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+
+          curl -fL --retry 5 "$URL" -o arch.tar.gz
+          curl -fL --retry 5 "$URL.sig" -o arch.tar.gz.sig
+
+          export GNUPGHOME=$(mktemp -d)
+          gpg --keyserver hkps://keyserver.ubuntu.com \
+            --recv-keys 68B3537F39A313B3E574D06777193F152BDBE6A6
+
+          gpg --verify arch.tar.gz.sig arch.tar.gz
+
+          sudo mkdir -p /mnt/arch
+          sudo tar -xpf arch.tar.gz -C /mnt/arch
+          rm arch.tar.gz arch.tar.gz.sig
+
+          sudo mount --rbind /dev /mnt/arch/dev
+          sudo mount -t proc proc /mnt/arch/proc
+          sudo mount --rbind /sys /mnt/arch/sys
+
+          sudo rm -f /mnt/arch/etc/resolv.conf
+          sudo cp -L /etc/resolv.conf /mnt/arch/etc/resolv.conf
+
+      - name: Install build dependencies
+        run: |
+          sudo chroot /mnt/arch /bin/bash -ex <<'ARCH'
+          pacman-key --init
+          pacman-key --populate archlinuxarm
+
+          pacman -Syu --noconfirm --needed \
+            --ignore linux-aarch64 \
+            base-devel git bc flex bison \
+            openssl libelf xmlto docbook-xsl \
+            kmod inetutils uboot-tools vboot-utils \
+            dtc python lz4 zstd rust rust-src \
+            rust-bindgen clang llvm pahole
+
+          pacman -Scc --noconfirm
+
+          useradd -m -s /bin/bash builder
+
+          echo 'MAKEFLAGS="-j4"' >> /etc/makepkg.conf
+          echo "PKGEXT='.pkg.tar.zst'" >> /etc/makepkg.conf
+          ARCH
+
+          df -h
+
+      - name: Build Linux 7.4 RC6
+        run: |
+          sudo chroot /mnt/arch /bin/bash -ex <<'ARCH'
+          runuser -l builder -c '
+            set -euxo pipefail
+
+            git clone --depth 1 --filter=blob:none --sparse \
+              https://github.com/archlinuxarm/PKGBUILDs.git \
+              ~/PKGBUILDs
+
+            cd ~/PKGBUILDs
+            git sparse-checkout set core/linux-aarch64-rc
+            git rev-parse HEAD
+
+            cd core/linux-aarch64-rc
+
+            grep -Fx "_rcver=7.4" PKGBUILD
+            grep -Fx "_rcrel=6" PKGBUILD
+
+            sed -i "s/^pkgname=(.*/pkgname=(\"linux-aarch64-rc\" \"linux-aarch64-rc-chromebook\")/" PKGBUILD
+
+            makepkg --nobuild --noconfirm
+
+            cd src/linux-7.4-rc6
+
+            echo "=== VERIFYING MT8183 AUDIO FIX ==="
+
+            sed -n "/\[MT8183_POWER_DOMAIN_AUDIO\]/,/^\s*},/p" \
+              drivers/pmdomain/mediatek/mt8183-pm-domains.h \
+              | grep MTK_SCPD_KEEP_DEFAULT_OFF
+
+            make olddefconfig
+
+            cd ../..
+
+            makepkg --noextract --noconfirm --log
+
+            echo "=== COMPLETED PACKAGES ==="
+            ls -lh *.pkg.tar.zst
+          '
+          ARCH
+
+      - name: Collect kernel packages
+        run: |
+          set -euxo pipefail
+
+          mkdir -p artifacts
+
+          sudo cp /mnt/arch/home/builder/PKGBUILDs/core/linux-aarch64-rc/*.pkg.tar.zst artifacts/
+
+          sudo chown -R "$(id -u):$(id -g)" artifacts
+
+          cd artifacts
+          sha256sum *.pkg.tar.zst > SHA256SUMS
+
+          ls -lh
+          df -h
+
+      - name: Upload compiled kernel
+        uses: actions/upload-artifact@v7
+        with:
+          name: burnet-kernel-7.4-rc6
+          path: artifacts/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
